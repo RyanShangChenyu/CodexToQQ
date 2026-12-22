@@ -1,0 +1,19 @@
+{
+  "name": "codex-to-qq",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows 上的 QQ 与 Codex 私聊桥接，支持多工作区推送、引用接管与媒体回传",
+  "license": "MIT",
+  "repository": "github:RyanShangChenyu/CodexToQQ",
+  "engines": { "node": ">=24" },
+  "os": ["win32"],
+  "scripts": {
+    "start": "node bridge.mjs",
+    "test": "node --test",
+    "test:live": "node smoke.mjs"
+  },
+  "dependencies": {
+    "@tencent-connect/qqbot-nodejs": "1.1.0",
+    "qrcode-generator": "1.4.4"
+  }
+}

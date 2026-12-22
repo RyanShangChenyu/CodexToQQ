@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QQ → Codex · 本机连接</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#f3f6fa;color:#16243a;font:16px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}main{width:min(92%,640px);margin:5vh auto}
+header,footer{display:flex;justify-content:space-between;align-items:center;gap:14px}h1{font-size:28px;letter-spacing:-1px;margin:0}small,footer,p{color:#53647a}small{font-size:14px}
+section{background:white;border:1px solid #dfe5eb;box-shadow:0 6px 25px #10274d08;border-radius:22px;text-align:center;padding:28px 24px;margin:20px 0}
+h2{font-size:21px;margin:0 0 8px}p{margin:8px auto;max-width:440px}#qr svg{width:min(100%,320px);height:auto;display:block;margin:auto}
+#status{padding:6px 14px;font-size:14px;background:#e4eefc;color:#1a57ab;border-radius:30px}#status.online{background:#d7f5ee;color:#116755}
+code{display:inline-block;color:#114d91;background:#edf5ff;padding:10px 16px;border-radius:12px;font:600 25px/1.5 Consolas,monospace;letter-spacing:3px;user-select:all;margin:12px}
+button{font:inherit;font-size:14px;cursor:pointer;background:white;border:1px solid #cdd7e0;color:#465567;padding:7px 14px;border-radius:10px}footer{font-size:13px}#err{color:#a73727;font-size:14px}
+</style>
+<main>
+<header><h1>QQ → Codex</h1><small>本机 · 只读 · 仅私聊</small></header>
+<section>
+<h2 id="title">正在连接本机服务</h2>
+<span id="status">请稍候</span>
+<div id="qr"></div>
+<div id="pair" hidden><p>在手机 QQ 中打开刚绑定的机器人，私聊发送下方配对码。请勿转发。</p><code id="code"></code><p>收到“配对成功”后，即可发送文字消息。</p></div>
+<p id="hint"></p>
+<small id="limits"></small>
+<p id="err"></p>
+</section>
+<footer><span>关闭页面后桥接仍在后台运行</span><button id="stop">停止服务</button></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+let previous='',off=false
+const headers={'X-Local':'1'}
+async function update(){
+ try{
+ const v=await (await fetch('/state',{headers})).json()
+ el('title').textContent=v.paired?'私聊已配对':v.bound?'第二步 · 配对你的账号':'第一步 · 绑定 QQ 机器人'
+ el('status').textContent=v.status
+ el('status').className=v.online?'online':''
+ if(previous!==v.qr){el('qr').innerHTML=v.qr;previous=v.qr}
+ el('pair').hidden=!v.online||v.paired
+ el('code').textContent=v.code
+ el('hint').textContent=v.paired?'所有工作区推送'+(v.pushAll?'已开启':'已关闭')+' · '+(v.takingOver?'已接管会话':'普通 QQ 会话')+'。私聊发送 /push status 或 /帮助。待完成 '+v.pending+' 条。'+(v.lastReply?' 最近回复 '+v.lastReply:''):v.bound?'若没有收到回复，请检查 QQ 机器人是否已开通单聊事件。':'确认手机上显示的机器人和授权范围后再同意。二维码过期会自动刷新。'
+ el('err').textContent=v.pushError||v.error||''
+ el('limits').textContent=v.mediaLimits?'单个附件上限 · '+v.mediaLimits:''
+ }catch{
+ el('title').textContent='本机服务已断开'
+ el('status').textContent='双击 start.cmd 重新启动'
+ el('status').className=''
+ el('qr').replaceChildren();previous=''
+ el('pair').hidden=true
+ el('hint').textContent=el('err').textContent=''
+ el('limits').textContent=''
+ }
+ if(!off)setTimeout(update,1800)
+}
+el('stop').onclick=async()=>{
+ if(!confirm('停止桥接？进行中的回复可能中断。'))return
+ try{await fetch('/stop',{method:'POST',headers})}catch{}
+}
+update()
+</script>
+</html>
