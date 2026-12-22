@@ -17,7 +17,7 @@ test('仅配对人可发私聊，重复消息和群聊不触发调用',async()=>
   await send(msg('3',code,'other'))
   await send(msg('4','hello'))
   await send(msg('4','hello'))
-  await send(msg('5','/新建','other'))
+  await send(msg('5','/new','other'))
   assert.equal(view.code,'')
   assert.equal(saved.length,2)
   assert.equal(replies.length,2)
@@ -31,7 +31,7 @@ test('串行续聊、新建、异常恢复',async()=>{
     if(prompt==='error')throw Error()
     return {text:prompt,threadId:id || prompt}
   })
-  await Promise.all(['first','second','error','/新建','third'].map((t,i)=>receive(msg(String(i),t),(m,s)=>out.push(s))))
+  await Promise.all(['first','second','error','/new','third'].map((t,i)=>receive(msg(String(i),t),(m,s)=>out.push(s))))
   assert.deepEqual(args,[undefined,'first','first',null])
   assert.equal(state.threadId,'third')
   assert.equal(out.length,5)
@@ -45,7 +45,7 @@ test('停止当前任务不中断下一轮',async()=>{
   const send=(i,t)=>receive(msg(i,t),(m,s)=>out.push(s))
   const waiting=send('a','wait')
   await new Promise(ok=>setImmediate(ok))
-  await send('b','/停止')
+  await send('b','/stop')
   await waiting
   await send('c','ok')
   assert.equal(out.at(-1),'ok')

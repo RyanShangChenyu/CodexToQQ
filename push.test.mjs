@@ -36,12 +36,12 @@ function fixture(){
 }
 test('工作区选择、接管、返回；原会话不变',async()=>{
   const {send,asked,state,other}=fixture()
-  await send('/工作区')
-  await send('/工作区 2')
-  assert.match(await send('/接管 1'),/接管成功/)
+  await send('/workspace')
+  await send('/workspace 2')
+  assert.match(await send('/switch 1'),/接管成功/)
   await send('hello')
   assert.deepEqual(asked[0],{text:'hello',cwd:other.cwd,threadId:other.id})
-  await send('/退出')
+  await send('/exit')
   assert.equal(state.target,null)
   await send('again')
   assert.equal(asked[1].threadId,'original')

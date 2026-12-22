@@ -130,7 +130,7 @@ export async function deliver(msg,text,files,auth,post=request,ack=()=>{},enable
       sent++
     }catch(err){failures.push((f.type===2?'视频':'图片')+'发送失败 · '+safe(err))}
   }
-  if(failures.length && seq<5)await send({msg_type:0,content:failures.join('\n')+'\n可用 /媒体 重试。'})
+  if(failures.length && seq<5)await send({msg_type:0,content:failures.join('\n')+'\n可用 /media 重试。'})
   return {sent,error:failures.join(' ')}
 }
 export async function gateway(credentials,view,onMessage,ready) {

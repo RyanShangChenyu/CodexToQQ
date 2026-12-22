@@ -123,7 +123,7 @@ export function bundle(items,cwd,threadId,filter=0,page=1) {
   }
   const selected=matches.slice((page-1)*3,page*3)
   const notes=[]
-  if(matches.length>page*3)notes.push('还有附件，发送 /'+(['媒体','截图','视频'][filter])+' '+(page+1))
+  if(matches.length>page*3)notes.push('还有附件，发送 /'+(['media','images','videos'][filter])+' '+(page+1))
   if(skipped)notes.push('部分引用不可发送（外链、越界、缺失、格式或大小超限）。单个附件上限为'+limits+'。')
   return {files:selected,note:notes.join('\n')}
 }

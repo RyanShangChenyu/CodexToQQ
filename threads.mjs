@@ -3,6 +3,7 @@ import {basename,normalize} from 'node:path'
 import {statSync} from 'node:fs'
 import {bundle} from './media.mjs'
 import {plainText,prepare} from './format.mjs'
+import {resumeCommand,resumePicker} from './resume.mjs'
 
 const filters={currentAccountOnly:true,archived:false,modelProviders:[],sourceKinds:['cli','vscode','appServer','exec'],useStateDbOnly:true}
 function clean(s,n,inline=false) {
@@ -32,7 +33,7 @@ export function listProjects(){
         if(!entry)continue
         const key=entry.cwd.toLowerCase()
         if(!projects.has(key))projects.set(key,{cwd:entry.cwd,threads:[]})
-        projects.get(key).threads.push(entry)
+        projects.get(key).threads.push({...entry,searchText:[t.name,t.preview].filter(Boolean).join(' ')})
       }
       cursor=page.nextCursor
     }while(cursor)
@@ -115,7 +116,6 @@ export function digest(thread,turns,heading,filter=0,page=1,onlyMedia=false) {
   if(media.note)lines.push(media.note)
   return {text:lines.join('\n\n'),files:media.files}
 }
-const usage='用 /工作区 查看项目，/工作区 2 列出会话，/接管 1 开始续聊。\n/同步 最近对话和附件\n/媒体、/截图、/视频 可追加页码\n/退出 返回原来的 QQ 会话\n/push all confirm 推送所有工作区的新结果\n引用推送接管对应会话\n/push status 查看推送 · /push off 关闭'
 function numbered(rows,page,label,cmd,format){
   const start=(page-1)*8
   if(start>=rows.length)return '这一页没有内容。'
@@ -124,47 +124,71 @@ function numbered(rows,page,label,cmd,format){
   return [label,...lines].join('\n')
 }
 export function navigator(state,view,commit,services={listProjects,readRecent}) {
-  let projects=[],chosen
-  const list=(page=1)=>numbered(projects,page,'工作区 · 发送 /工作区 编号','/工作区列表',
+  let projects=[],chosen,listing
+  const now=services.now||Date.now
+  const list=(page=1)=>numbered(projects,page,'工作区 · 发送 /workspace '+((page-1)*8+1),'/workspace page',
     p=>basename(p.cwd)+'  ·  '+p.threads.length+' 个会话  ('+basename(normalize(p.cwd+'/..'))+')')
-  const threads=page=>numbered(chosen.threads,page,basename(chosen.cwd)+' · 发送 /接管 编号','/会话',
+  const threads=page=>numbered(chosen.threads,page,basename(chosen.cwd)+' · 发送 /switch '+((page-1)*8+1)+' · 编号有效 5 分钟','/threads',
     t=>new Date(t.updated*1000).toISOString().slice(5,10)+' '+t.title)
   function update(){
     view.takingOver=!!state.target
   }
+  async function takeover(selected){
+    const {thread,turns}=await services.readRecent(selected.id,selected.cwd,6)
+    if(thread.id!==selected.id || thread.cwd.toLowerCase()!==selected.cwd.toLowerCase())throw Error('unavailable')
+    const result=digest(thread,turns,'接管成功')
+    commit({target:{id:thread.id,cwd:thread.cwd,title:thread.title}})
+    update()
+    return result
+  }
+  const resume=resumePicker(state,services,takeover)
   update()
   return async text=>{
-    const match=/^\/(帮助|工作区列表|工作区|会话|接管|切换|同步|最近|对话|媒体|视频|截图|退出|解除接管|返回)(?:\s+([1-9]\d{0,5}))?$/.exec(text)
-    if(!match)return
-    const [,cmd,n]=match,num=Number(n||1)
-    if(cmd==='帮助')return {text:usage}
-    if(['退出','解除接管','返回'].includes(cmd)){
+    if(resumeCommand.test(text))return resume(text)
+    if(text==='/exit'||/^\/switch\s+(main|0)$/i.test(text)){
       if(!state.target)return {text:'当前使用普通 QQ 会话。'}
       commit({target:null})
       update()
       return {text:'已退出接管，恢复原 QQ 会话。'}
     }
-    if(cmd==='工作区列表'||cmd==='工作区'&&!n || cmd==='接管'&&!n){
-      if(!n || !projects.length){projects=await services.listProjects();chosen=null}
+    if(/^\/sessions(?:\s|$)/.test(text)){
+      listing=null
+      const term=text.slice(9).trim().toLowerCase().replace(/^all$/,'')
+      const rows=(await services.listProjects()).filter(p=>basename(p.cwd).toLowerCase().includes(term))
+        .flatMap(p=>p.threads).slice(0,20)
+      if(!rows.length)return {text:'没有匹配会话，请用 /resume 查看最近会话。'}
+      listing={rows,expires:now()+300000}
+      return {text:['会话 · /switch 1 接管 · 编号有效 5 分钟',
+        ...rows.map((t,i)=>(i+1)+'. ['+basename(t.cwd)+'] '+t.title)].join('\n')}
+    }
+    const match=/^\/(workspace(?: page)?|threads|switch|sync|media|videos|images)(?:\s+([1-9]\d{0,5}))?$/.exec(text)
+    if(!match)return
+    const [,cmd,n]=match,num=Number(n||1)
+    if(cmd==='workspace page'||(cmd==='workspace'&&!n)){
+      if(!n || !projects.length){projects=await services.listProjects();chosen=null;listing=null}
       return {text:list(num)}
     }
-    if(cmd==='工作区'){
-      if(!projects[num-1])return {text:'先发送 /工作区，再选择列表里的编号。'}
-      chosen=projects[num-1]
-      return {text:threads(1)}
+    if(cmd==='workspace'||cmd==='threads'){
+      if(cmd==='workspace'){
+        if(!projects[num-1])return {text:'先发送 /workspace，再选择列表里的编号。'}
+        chosen=projects[num-1]
+      }
+      if(!chosen)return {text:'请先发送 /workspace，再选择工作区编号。'}
+      const page=cmd==='workspace'?1:num
+      if(cmd==='workspace' || listing?.rows!==chosen.threads || now()>=listing.expires)
+        listing={rows:chosen.threads,expires:now()+300000,shown:new Set()}
+      const start=(page-1)*8
+      chosen.threads.slice(start,start+8).forEach((_,i)=>listing.shown.add(start+i+1))
+      return {text:threads(page)}
     }
-    if(cmd==='会话')return {text:chosen?threads(num):'请先发送 /工作区，再选择工作区编号。'}
-    if(cmd==='接管'||cmd==='切换'){
-      const selected=n && chosen?.threads[num-1]
-      if(!selected)return {text:'请先发送 /工作区 选择项目，再发送 /接管 会话编号。'}
-      const {thread,turns}=await services.readRecent(selected.id,selected.cwd,6)
-      const result=digest(thread,turns,'接管成功')
-      commit({target:{id:thread.id,cwd:thread.cwd,title:thread.title}})
-      update()
-      return result
+    if(cmd==='switch'){
+      const target=n && listing?.rows[num-1]
+      if(!target || now()>=listing.expires || (listing.shown && !listing.shown.has(num)))
+        return {text:'请重新发送 /sessions 或 /workspace，然后用 /switch 1 选择已展示的编号。'}
+      return takeover(target)
     }
-    if(!state.target)return {text:'还没有接管会话。\n'+usage}
-    const filter={媒体:0,截图:1,视频:2}[cmd]
+    if(!state.target)return {text:'还没有接管会话。请发送 /resume 选择，或用 /help 查看指令。'}
+    const filter={media:0,images:1,videos:2}[cmd]
     const {thread,turns}=await services.readRecent(state.target.id,state.target.cwd,6)
     return digest(thread,turns,'最近记录',filter,num,filter!=null)
   }

@@ -34,13 +34,13 @@ export function pusher(state,view,commit,idle,services={}){
       view.pushError].filter(Boolean).join('\n')
   }
   function control(text){
-    if(text==='/push status')return status()
+    if(text==='/push' || text==='/push status')return status()
     if(text==='/push off'){
       commit({pushSince:null})
       epoch++
       view.pushAll=false
       view.pushError=''
-      return '已关闭所有工作区的自动推送。仍可引用已有推送接管，或使用 /同步。'
+      return '已关闭所有工作区的自动推送。仍可引用已有推送接管，或使用 /sync。'
     }
     if(text==='/push all confirm'){
       if(!view.pushAll){
@@ -90,7 +90,7 @@ export function pusher(state,view,commit,idle,services={}){
         const result=await reply({author:{user_openid:state.owner}},packet.text,packet.files,ack,enabled)
         if(!enabled())return
         remember(turn.id)
-        view.pushError=result?.error||(!indexed?'QQ 未返回引用索引，可用 /工作区 接管。':'')
+        view.pushError=result?.error||(!indexed?'QQ 未返回引用索引，可用 /workspace 接管。':'')
         commit({references:[...refs],delivered:[...done],lastPush:new Date().toLocaleString('zh-CN',{hour12:false})})
       }
       // Keep a small overlap for late persistence; occasionally checkpoint idle periods.
@@ -98,7 +98,7 @@ export function pusher(state,view,commit,idle,services={}){
     }catch(err){
       if(!enabled())return
       const code=/^HTTP \d+( \/ QQ \d+)?$/.test(err.message)?' · '+err.message:''
-      view.pushError='自动推送失败'+code+'，稍后重试。可用 /同步 查看当前会话。'
+      view.pushError='自动推送失败'+code+'，稍后重试。可用 /sync 查看当前会话。'
       retryAt=Date.now()+60000
     }finally{running=false}
   }

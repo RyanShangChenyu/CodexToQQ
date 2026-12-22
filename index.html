@@ -39,7 +39,7 @@ async function update(){
  if(previous!==v.qr){el('qr').innerHTML=v.qr;previous=v.qr}
  el('pair').hidden=!v.online||v.paired
  el('code').textContent=v.code
- el('hint').textContent=v.paired?'所有工作区推送'+(v.pushAll?'已开启':'已关闭')+' · '+(v.takingOver?'已接管会话':'普通 QQ 会话')+'。私聊发送 /push status 或 /帮助。待完成 '+v.pending+' 条。'+(v.lastReply?' 最近回复 '+v.lastReply:''):v.bound?'若没有收到回复，请检查 QQ 机器人是否已开通单聊事件。':'确认手机上显示的机器人和授权范围后再同意。二维码过期会自动刷新。'
+ el('hint').textContent=v.paired?'所有工作区推送'+(v.pushAll?'已开启':'已关闭')+' · '+(v.takingOver?'已接管会话':'普通 QQ 会话')+'。私聊发送 /resume 选择会话，/help 查看指令。待完成 '+v.pending+' 条。'+(v.lastReply?' 最近回复 '+v.lastReply:''):v.bound?'若没有收到回复，请检查 QQ 机器人是否已开通单聊事件。':'确认手机上显示的机器人和授权范围后再同意。二维码过期会自动刷新。'
  el('err').textContent=v.pushError||v.error||''
  el('limits').textContent=v.mediaLimits?'单个附件上限 · '+v.mediaLimits:''
  }catch{
