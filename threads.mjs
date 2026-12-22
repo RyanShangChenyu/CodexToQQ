@@ -2,20 +2,24 @@ import {query} from './codex.mjs'
 import {basename,normalize} from 'node:path'
 import {statSync} from 'node:fs'
 import {bundle} from './media.mjs'
+import {plainText,prepare} from './format.mjs'
 
 const filters={currentAccountOnly:true,archived:false,modelProviders:[],sourceKinds:['cli','vscode','appServer','exec'],useStateDbOnly:true}
-function clean(s,n) {
-  const text=String(s||'').replace(/<environment_context>[\s\S]*?<\/environment_context>/g,'')
+function clean(s,n,inline=false) {
+  const raw=String(s||'').replace(/<environment_context>[\s\S]*?<\/environment_context>/g,'')
     .replace(/(?:sk-[A-Za-z0-9_-]{18,}|Bearer\s+\S+|(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S+)/gi,'[已隐藏]')
-    .replace(/\s+/g,' ').trim()
-  return text.length<=n?text:text.slice(0,n)+'…'
+    .trimEnd()
+  const text=inline?raw.replace(/\s+/g,' ').trim():raw
+  if(!n || text.length<=n)return text
+  const summary=plainText(prepare(text))
+  return summary.length<=n?summary:summary.slice(0,n).replace(/[\uD800-\uDBFF]$/,'')+'…'
 }
 function metadata(t) {
   if(!t?.cwd || t.ephemeral || t.parentThreadId)return
   const cwd=normalize(t.cwd.replace(/^\\\\\?\\/,''))
   if(!/^[A-Za-z]:[\\/]/.test(cwd))return
   try {if(!statSync(cwd).isDirectory())return}catch{return}
-  return {id:t.id,cwd,title:clean(t.name||t.preview,35)||'未命名会话',updated:t.updatedAt}
+  return {id:t.id,cwd,title:clean(t.name||t.preview,35,true)||'未命名会话',updated:t.updatedAt}
 }
 export function listProjects(){
   return query(async rpc=>{
@@ -98,10 +102,10 @@ export function digest(thread,turns,heading,filter=0,page=1,onlyMedia=false) {
     for(const turn of turns.slice(0,3).reverse()){
       const user=turn.items.find(i=>i.type==='userMessage')
       const answer=turn.items.findLast(i=>i.type==='agentMessage' && i.phase!=='commentary')
-      const q=clean(user?.content.filter(x=>x.type==='text').map(x=>x.text).join(' '),turns.length===1?250:90)
-      const a=clean(answer?.text,turns.length===1?1800:145)
-      if(q)lines.push('你：'+q)
-      if(a)lines.push('Codex：'+a)
+      const q=clean(user?.content.filter(x=>x.type==='text').map(x=>x.text).join('\n'),turns.length===1?250:90)
+      const a=clean(answer?.text,turns.length===1?null:145)
+      if(q)lines.push('**你**\n\n'+q)
+      if(a)lines.push('**Codex**\n\n'+a)
       else if(turn.status==='inProgress')lines.push('正在处理，请稍后同步。')
     }
     if(!turns.length)lines.push('暂无对话。')
@@ -109,7 +113,7 @@ export function digest(thread,turns,heading,filter=0,page=1,onlyMedia=false) {
   const media=bundle(turns.slice().reverse().flatMap(t=>t.items),thread.cwd,thread.id,filter,page)
   if(onlyMedia)lines.push(media.files.length?'本页 '+media.files.length+' 个附件。':'本页没有可发送的附件。')
   if(media.note)lines.push(media.note)
-  return {text:lines.join('\n'),files:media.files}
+  return {text:lines.join('\n\n'),files:media.files}
 }
 const usage='用 /工作区 查看项目，/工作区 2 列出会话，/接管 1 开始续聊。\n/同步 最近对话和附件\n/媒体、/截图、/视频 可追加页码\n/退出 返回原来的 QQ 会话\n/push all confirm 推送所有工作区的新结果\n引用推送接管对应会话\n/push status 查看推送 · /push off 关闭'
 function numbered(rows,page,label,cmd,format){

@@ -114,5 +114,5 @@ test('图片、视频路径范围和内容去重，QQ 每个出站消息都有�
   },r=>keys.push(r.ext_info.ref_idx))
   assert.equal(result.sent,2)
   assert.deepEqual(keys,['q1','q3','q5'])
-  assert.deepEqual(bodies.map(b=>b.msg_type??b.file_type),[0,1,7,2,7])
+  assert.deepEqual(bodies.map(b=>b.msg_type??b.file_type),[2,1,7,2,7])
 })

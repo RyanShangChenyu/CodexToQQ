@@ -25,7 +25,9 @@ export function pusher(state,view,commit,idle,services={}){
   function status(){
     return ['所有工作区自动推送 · '+(view.pushAll?'已开启':'已关闭'),
       '当前会话 · '+(state.target?basename(state.target.cwd)+' / '+state.target.title:'普通 QQ 会话'),
+      '原会话队列 · '+(view.queueStatus||(view.desktopQueue?'已开启，沿用桌面权限':'关闭')),
       '单个附件上限 · '+limits,
+      view.lastTextFormat?'上次文字发送格式 · '+view.lastTextFormat:'',
       view.pushAll?'文字、图片、视频 · 引用推送可接管':'开启请发 /push all confirm',
       view.lastScan?'最近检查 '+view.lastScan:'',
       state.lastPush?'最近推送 '+state.lastPush:'',

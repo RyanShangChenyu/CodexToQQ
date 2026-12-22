@@ -1,6 +1,8 @@
 import {randomBytes, createDecipheriv} from 'node:crypto'
 import qrcode from 'qrcode-generator'
 import {setTimeout as sleep} from 'node:timers/promises'
+import {chunks,plainText} from './format.mjs'
+export {chunks} from './format.mjs'
 import {ApiClient,ChunkedMediaApi,LARGE_FILE_THRESHOLD,getMaxUploadSize,UploadDailyLimitExceededError} from '@tencent-connect/qqbot-nodejs/protocol'
 
 const api='https://api.sgroup.qq.com'
@@ -13,7 +15,9 @@ async function request(url,body,token) {
   const data=await res.json().catch(()=>null)
   if (!res.ok || !data || data.retcode || data.code) {
     const code=Number(data?.retcode || data?.code)
-    throw new Error('HTTP '+res.status+(code?' / QQ '+code:''))
+    const err=new Error('HTTP '+res.status+(code?' / QQ '+code:''))
+    err.markdownRejected=code===40034090 || (!!code && /markdown/i.test(data?.message||data?.msg||''))
+    throw err
   }
   return data
 }
@@ -58,23 +62,6 @@ function safe(err) {
   if(Number.isInteger(err.httpStatus))return 'HTTP '+err.httpStatus+(Number.isInteger(err.bizCode)?' / QQ '+err.bizCode:'')
   return /^HTTP \d+( \/ QQ \d+)?$/.test(err.message) ? err.message : '请检查网络和本地配置'
 }
-export function chunks(text,limit=5) {
-  const out=[]
-  let part='', n=0
-  for (const c of text) {
-    const size=Buffer.byteLength(c)
-    if(n+size>1450) {
-      if(out.length===limit-1) { part+='\n内容过长，请要求分段回答。'; break }
-      out.push(part)
-      part=''
-      n=0
-    }
-    part+=c
-    n+=size
-  }
-  if(part) out.push(part)
-  return out
-}
 function mediaName(type,bytes){
   if(type===2)return 'video.mp4'
   if(bytes[0]===0xff)return 'image.jpg'
@@ -102,20 +89,37 @@ async function upload(f,targetId,base,auth,post,enabled,uploadLarge){
     file_type:f.type,file_data:bytes.toString('base64'),srv_send_msg:false
   },await auth())
 }
-export async function deliver(msg,text,files,auth,post=request,ack=()=>{},enabled=()=>true,uploadLarge) {
+export async function deliver(msg,text,files,auth,post=request,ack=()=>{},enabled=()=>true,uploadLarge,view={}) {
   const base=api+'/v2/users/'+encodeURIComponent(msg.author.user_openid)
   let seq=0
   async function send(payload){
     const token=await auth()
     if(!enabled())throw Error('cancelled')
     const response=await post(base+'/messages',{
-      ...payload,...(msg.id?{msg_id:msg.id,msg_seq:++seq}:{msg_seq:1})
+      ...payload,...(msg.id?{msg_id:msg.id,msg_seq:seq+1}:{msg_seq:1})
     },token)
+    seq++
     ack(response)
   }
   const failures=[]
   const parts=chunks(text,5-Math.min(files.length,3))
-  for(const content of parts) await send({msg_type:0,content})
+  let fallback=false
+  for(const content of parts){
+    if(!fallback){
+      try{
+        await send({msg_type:2,markdown:{content}})
+        view.lastTextFormat='Markdown'
+        continue
+      }catch(err){
+        // An ambiguous timeout may already have reached QQ. Only retry a
+        // definite rejection of the Markdown format, using the same reply slot.
+        if(!err.markdownRejected)throw err
+        fallback=true
+      }
+    }
+    await send({msg_type:0,content:plainText(content)})
+    view.lastTextFormat='纯文本（QQ 拒绝 Markdown）'
+  }
   let sent=0
   for(const f of files.slice(0,3)){
     if(!enabled())break
@@ -142,7 +146,7 @@ export async function gateway(credentials,view,onMessage,ready) {
   }
   const uploadLarge=makeUploader(credentials,auth)
   async function reply(msg,text,files=[],ack,enabled) {
-    const result=await deliver(msg,text,files,auth,request,ack,enabled,uploadLarge)
+    const result=await deliver(msg,text,files,auth,request,ack,enabled,uploadLarge,view)
     view.lastReply=new Date().toLocaleTimeString('zh-CN',{hour12:false})
     view.error=result.error
     view.sentFiles=result.sent

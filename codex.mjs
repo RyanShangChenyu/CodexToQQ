@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { followup,writerConflict } from './followup.mjs'
 
 export const defaultCwd = join(import.meta.dirname, 'work')
 function executable() {
@@ -38,13 +39,14 @@ function flags() {
 export function query(operation,signal) {
   return session({operation,signal})
 }
-export function ask(prompt, threadId, signal, debug = false, cwd=defaultCwd,preflight) {
-  return session({prompt,threadId,signal,debug,cwd,preflight})
+export function ask(prompt, threadId, signal, debug = false, cwd=defaultCwd,preflight,onQueue) {
+  return session({prompt,threadId,signal,debug,cwd,preflight,onQueue})
 }
-function session({prompt,threadId,signal,debug,cwd=defaultCwd,operation,preflight}) {
+function session({prompt,threadId,signal,debug,cwd=defaultCwd,operation,preflight,onQueue}) {
   return new Promise((resolve,reject) => {
     const child = spawn(bin,flags(),{cwd:defaultCwd,windowsHide:true,env:codexEnv()})
     const lines = createInterface({input:child.stdout})
+    let stage=''
     const timeout = setTimeout(()=>finish(new Error('timeout')),operation?45000:220000)
     const mediaItems=[]
     let done = false, id = 0, thread, answer = '', partial = '',turnId
@@ -63,8 +65,12 @@ function session({prompt,threadId,signal,debug,cwd=defaultCwd,operation,prefligh
         child.once('exit',()=>clearTimeout(timer))
         timer.unref()
       }
-      if (err) reject(err)
-      else resolve(operation?value:{threadId:thread,text:answer || partial,items:mediaItems,turnId})
+      if (err) {
+        if(stage && !['queueFailed','queueUnsupported','queueUnknown','stopped'].includes(err.message))
+          err=Error(stage==='提交中'?'queueUnknown':'queueWaiting')
+        reject(err)
+      }
+      else resolve(operation||value?.viaQueue?value:{threadId:thread,text:answer || partial,items:mediaItems,turnId})
     }
     child.once('error',finish)
     child.stdin.on('error',finish)
@@ -105,13 +111,27 @@ function session({prompt,threadId,signal,debug,cwd=defaultCwd,operation,prefligh
       }
     })
     async function run() {
-      await rpc('initialize',{clientInfo:{name:'qq_bridge',version:'1.0.0'}})
+      await rpc('initialize',{clientInfo:{name:'qq_bridge',version:'1.0.0'},capabilities:{experimentalApi:!!onQueue}})
       send({method:'initialized'})
       if(operation) return finish(null,await operation(rpc))
-      if(preflight) await preflight(rpc,threadId,cwd)
       const params={cwd,approvalPolicy:'never',sandbox:'read-only',
-        developerInstructions:'请通过 QQ 私聊用纯文本简洁回答。禁止操作电脑或调用外部工具。不要输出本机凭据和私人文件内容。'}
-      const result=threadId ? await rpc('thread/resume',{...params,threadId,excludeTurns:true}) : await rpc('thread/start',params)
+        developerInstructions:'请通过 QQ 私聊简洁回答，使用适合手机阅读的 Markdown。段落之间留空行，代码使用围栏代码块。禁止操作电脑或调用外部工具。不要输出本机凭据和私人文件内容。'}
+      let result
+      if(preflight){
+        try {await preflight(rpc,threadId,cwd)}
+        catch(err){if(err.message!=='busy' || !onQueue)throw err}
+      }
+      try{
+        result=threadId ? await rpc('thread/resume',{...params,threadId,excludeTurns:true}) : await rpc('thread/start',params)
+      }catch(err){
+        if(!writerConflict(err))throw err
+        if(!threadId || !preflight || !onQueue)throw Error('writerLocked')
+        // The owner consumes this message using its own session permissions.
+        return finish(null,await followup(rpc,threadId,prompt,signal,s=>{
+          stage=s
+          onQueue(s)
+        }))
+      }
       thread=result.thread.id
       if (debug) console.log('sandbox', result.sandbox?.type, 'model',result.model)
       if(result.sandbox?.type!=='readOnly') throw new Error('read-only required')

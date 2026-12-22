@@ -54,9 +54,9 @@ test('停止当前任务不中断下一轮',async()=>{
 test('UTF-8 拆分保持字符完整并限制为五段',()=>{
   const text='🎈测试'.repeat(650)
   assert.equal(chunks(text).join(''),text)
-  const long=chunks(text.repeat(3))
+  const long=chunks(text.repeat(10))
   assert.equal(long.length,5)
-  assert.ok(long.every(x=>Buffer.byteLength(x)<1600))
+  assert.ok(long.every(x=>x.length<=4500 && x.isWellFormed()))
 })
 test('Windows 当前用户加密往返',()=>{
   const state={owner:'test',credentials:{clientSecret:'fakeSecret'}}
