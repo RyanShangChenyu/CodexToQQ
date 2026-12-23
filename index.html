@@ -34,7 +34,7 @@ async function update(){
  const v=await (await fetch('/state',{headers})).json()
  el('title').textContent=v.paired?'私聊已配对':v.bound?'第二步 · 配对你的账号':'第一步 · 绑定 QQ 机器人'
  el('status').textContent=v.status
- el('mode').textContent=v.desktopQueue?'原会话队列沿用桌面权限 · 仅私聊':'本机 · 只读 · 仅私聊'
+ el('mode').textContent=v.desktopQueue?'接管沿用原权限 · 普通会话只读 · 仅私聊':'普通会话只读 · 接管仅浏览 · 仅私聊'
  el('status').className=v.online?'online':''
  if(previous!==v.qr){el('qr').innerHTML=v.qr;previous=v.qr}
  el('pair').hidden=!v.online||v.paired

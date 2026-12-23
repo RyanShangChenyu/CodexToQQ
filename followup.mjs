@@ -27,7 +27,7 @@ export async function followup(rpc,threadId,prompt,signal,progress,wait=sleep){
   let turnId
   const until=Date.now()+200000
   while(Date.now()<until){
-    await wait(1800,undefined,{signal})
+    await wait(1800,undefined,{signal:signal??undefined})
     signal?.throwIfAborted()
     const params={threadId,sortDirection:'desc',limit:6}
     let turn

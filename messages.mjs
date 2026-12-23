@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import {basename} from 'node:path'
-import {navigator,checkThread} from './threads.mjs'
+import {navigator,checkThread,byId} from './threads.mjs'
+import {markdownPacket,turnDocument} from './markdown.mjs'
 import {pusher,quoteKey} from './push.mjs'
 import {bundle} from './media.mjs'
 import {resumeCommand} from './resume.mjs'
@@ -10,6 +11,10 @@ import pkg from './package.json' with {type:'json'}
 const aliases=new Map([['bot-help','help'],['bot-status','status'],['bot-ping','ping'],['bot-version','version'],['bot-me','me'],['reset','new'],['clear','new'],['workspaces','sessions']])
 
 const failures={
+  takeoverDisabled:'未开启原会话续聊。请在电脑上为当前配对账号启用原会话权限，或发 /exit 返回普通 QQ 会话。',
+  policyUnknown:'无法安全确认原会话权限，本轮未发送。请在桌面端打开目标会话，确认权限后重试。',
+  ordinaryThread:'这是普通 QQ 会话，请用 /exit 返回普通会话；接管只用于桌面会话。',
+  approvalNeeded:'这项操作需要审批，桥接没有代为批准。请在桌面端查看原会话。',
   writerLocked:'桌面端仍持有该会话。此电脑未启用原会话队列，消息没有发出。请先让桌面端释放此会话。',
   busy:'桌面端正在处理，消息没有发出。可用 /sync 查看进度。',
   unavailable:'目标会话已归档、目录不可用或账号不匹配。请用 /resume 重新选择。',
@@ -61,7 +66,7 @@ export function router(state,view,save,ask,services) {
     if(/^\/push(?:\s|$)/i.test(text))return reply(msg,push.control(text.replace(/\s+/g,' ').toLowerCase()))
     // Explicit navigation takes precedence over a quoted push.
     const key=text.startsWith('/')?null:quoteKey(msg)
-    if(!key && text==='/status') return reply(msg,'QQ 桥接在线 · '+(state.target?'正在接管 '+basename(state.target.cwd)+' / '+state.target.title:state.threadId?'普通会话':'等待首条消息')+' · 待完成 '+count+'\n原会话队列 · '+(view.queueStatus||(view.desktopQueue?'可用，沿用桌面端权限':'关闭'))+'\n/resume 选择会话 · /help 查看指令'+(view.pushError?'\n'+view.pushError:''))
+    if(!key && text==='/status') return reply(msg,'QQ 桥接在线 · '+(state.target?'正在接管 '+basename(state.target.cwd)+' / '+state.target.title:state.threadId?'普通会话':'等待首条消息')+' · 待完成 '+count+'\n接管续聊 · '+(view.queueStatus||(view.desktopQueue?'沿用原会话权限':'关闭，仅浏览'))+'\n普通 QQ 会话只读 · /resume 选择会话 · /help 查看指令'+(view.pushError?'\n'+view.pushError:''))
     if(text==='/stop') {
       const running=!!active
       const queued=!!view.queueStatus
@@ -73,6 +78,26 @@ export function router(state,view,save,ask,services) {
     if(count>=6) return reply(msg,'队列已满，请稍后再试。')
     view.pending=++count
     const run=async ()=>{
+      if(state.owner!==user)return
+      if(/^\/md(?:\s|$)/.test(text)){
+        const match=/^\/md(?:\s+([1-6]))?$/.exec(text)
+        if(!match)return reply(msg,'/md 导出最近完成的回复，/md 2 导出倒数第二条。只支持最近六轮。')
+        const reference=quoteKey(msg)
+        const quoted=reference && push.lookup(reference)
+        if(reference && !quoted?.turnId)return reply(msg,'这条引用没有对应的回合记录。请在目标会话直接发 /md。')
+        const id=quoted?.id || state.target?.id || state.threadId
+        if(!id)return reply(msg,'还没有可导出的回复，请先发消息或用 /resume 选择会话。')
+        let packet
+        try{
+          const {thread,turns}=await (services?.byId||byId)(id)
+          if(thread.id!==id)throw Error('unavailable')
+          const completed=turns.filter(t=>t.status==='completed')
+          const turn=quoted?completed.find(t=>t.id===quoted.turnId):completed[Number(match[1]||1)-1]
+          if(turn)packet=turnDocument(turn,id===state.threadId||thread.originator==='qq_bridge'?undefined:thread.cwd,true)
+        }catch{return reply(msg,'无法读取这条回复，请确认原会话仍可用。')}
+        if(!packet)return reply(msg,'最近六轮里没有找到这条已完成的回复。')
+        return reply(msg,packet.text,packet.files)
+      }
       if(key){
         let selected
         try{selected=await push.select(key)}
@@ -102,6 +127,8 @@ export function router(state,view,save,ask,services) {
         if(target && target.id!==result.threadId)throw Error('unavailable')
       } catch(err) {
         if(controller.signal.aborted) return
+        if(err.code==='ENOENT'||err.message==='codexUnavailable')
+          return reply(msg,'QQ 已连接，但未找到 Codex 程序或工作目录。请稍后再试。')
         if(state.target){
           const known=Object.hasOwn(failures,err.message)
           view.lastContinuation=known?err.message:'codexError'
@@ -111,13 +138,15 @@ export function router(state,view,save,ask,services) {
         return reply(msg,err.message==='timeout'?'本轮超时，请缩短任务后重试。':'Codex 调用失败，请检查本机登录或网络。若会话已删除，请发送 /new。')
       } finally { active=null;view.queueStatus='' }
       push.remember(result.turnId)
+      if(!state.target && state.threadId!==result.threadId)commit({threadId:result.threadId})
+      if(state.target)view.lastContinuation=result.viaQueue?'desktopQueue':'directResume'
+      const doc=markdownPacket({question:text,answer:result.text,cwd:state.target?.cwd})
+      if(doc)return push.direct(reply,msg,doc.text,doc.files,result)
       if(state.target){
-        view.lastContinuation=result.viaQueue?'desktopQueue':'directResume'
         const media=bundle(result.items||[{type:'agentMessage',text:result.text}],state.target.cwd,state.target.id)
-        return reply(msg,(key?'已接管 · '+basename(state.target.cwd)+' / '+state.target.title+'\n\n':'')+result.text+(media.note?'\n\n'+media.note:''),media.files)
+        return push.direct(reply,msg,result.text+(media.note?'\n\n'+media.note:''),media.files,result)
       }
-      if(state.threadId!==result.threadId)commit({threadId:result.threadId})
-      return reply(msg,result.text)
+      return push.direct(reply,msg,result.text,[],result)
     }
     const job=queue.then(run).finally(()=>{view.pending=--count})
     queue=job.catch(()=>{})

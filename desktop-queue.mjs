@@ -14,4 +14,4 @@ const state=load()
 if(!state.owner || !state.credentials)throw Error('请先完成 QQ 私聊配对。')
 const enable=mode==='enable'
 save({...state,desktopQueueOwner:enable?state.owner:null})
-console.log(enable?'已为当前配对账号启用原会话队列。桌面端接收的追问沿用该会话权限。':'已停用原会话队列。')
+console.log(enable?'已为当前配对账号启用原会话续聊，接管沿用原权限，可能修改文件和执行命令。':'已关闭接管续聊，仍可浏览。')

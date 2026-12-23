@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {deliver} from './qq.mjs'
-import {digest} from './threads.mjs'
+import {digest,pushPacket} from './threads.mjs'
 import {chunks,plainText} from './format.mjs'
 
 const body=[
@@ -25,13 +25,31 @@ test('普通回复和主动推送都使用 QQ Markdown，保留消息锚点与�
     assert.deepEqual(ids,['response'])
   }
 })
-test('摘要不会压缩段落、代码缩进或生硬截断 1800 字后的内容',()=>{
+test('主动推送不回显提问，保留最终回复的段落和代码缩进',()=>{
   const reply='测试内容'.repeat(500)+'\n\n'+body
-  const packet=digest({cwd:process.cwd(),id:'x',title:'样例'},[{items:[
-    {type:'userMessage',content:[{type:'text',text:'token=test-only'}]},
-    {type:'agentMessage',text:reply}]}],'新回复')
+  const packet=pushPacket({cwd:process.cwd(),id:'x',title:'样例'},{items:[
+    {type:'userMessage',content:[{type:'text',text:'很长的原始问题'}]},
+    {type:'agentMessage',phase:'commentary',text:'正在处理'},
+    {type:'agentMessage',text:'\n\n'+reply}]})
   assert.ok(packet.text.endsWith('\n\n'+reply))
-  assert.ok(!packet.text.includes('test-only'))
+  assert.doesNotMatch(packet.text,/原始问题|正在处理|新回复|\*\*你|\*\*Codex/)
+})
+test('推送省略首条提示预览，标题只占一行并保留完整表情',()=>{
+  const thread={cwd:process.cwd(),id:'x',title:'初始提示'}
+  const turn={items:[{type:'agentMessage',text:'token=test-only'}]}
+  const packet=pushPacket({...thread,titleFromPreview:true},turn)
+  assert.doesNotMatch(packet.text,/初始提示|test-only/)
+  assert.match(packet.text,/\[已隐藏\]/)
+  const long=pushPacket({...thread,title:'方案\n'+('🎯'.repeat(50))},turn)
+  assert.match(long.text,/^【[^\n]+｜方案 🎯+…】\n\n\[已隐藏\]$/u)
+  assert.equal(long.text.isWellFormed(),true)
+})
+test('手动同步仍包含问答，过滤凭据与环境上下文',()=>{
+  const packet=digest({cwd:process.cwd(),id:'x',title:'样例'},[{items:[
+    {type:'userMessage',content:[{type:'text',text:'问题 token=test-only<environment_context>隐藏内容</environment_context>'}]},
+    {type:'agentMessage',text:'回答'}]}],'最近记录')
+  assert.match(packet.text,/问题[\s\S]*回答/)
+  assert.doesNotMatch(packet.text,/test-only|隐藏内容/)
 })
 test('代码分段逐条闭合，表格每段重复表头',()=>{
   const code=chunks('~~~js\n'+'    console.log("🎈")\n'.repeat(40)+'~~~',10,165)

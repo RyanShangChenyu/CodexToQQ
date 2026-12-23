@@ -3,7 +3,7 @@ import qrcode from 'qrcode-generator'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {chunks,plainText} from './format.mjs'
 export {chunks} from './format.mjs'
-import {ApiClient,ChunkedMediaApi,LARGE_FILE_THRESHOLD,getMaxUploadSize,UploadDailyLimitExceededError} from '@tencent-connect/qqbot-nodejs/protocol'
+import {ApiClient,ChunkedMediaApi,LARGE_FILE_THRESHOLD,getMaxUploadSize,MediaFileType,UploadDailyLimitExceededError} from '@tencent-connect/qqbot-nodejs/protocol'
 
 const api='https://api.sgroup.qq.com'
 async function request(url,body,token) {
@@ -74,9 +74,9 @@ function mediaName(type,bytes){
 // upload_prepare, signed PUTs, part acknowledgements, retries and completion.
 export function makeUploader(credentials,auth,client=new ApiClient()){
   const chunksApi=new ChunkedMediaApi(client,{getAccessToken:auth})
-  return (targetId,fileType,buffer)=>chunksApi.uploadChunked({
+  return (targetId,fileType,buffer,fileName)=>chunksApi.uploadChunked({
     scope:'c2c',targetId,fileType,creds:credentials,
-    source:{kind:'buffer',buffer,fileName:mediaName(fileType,buffer)}
+    source:{kind:'buffer',buffer,fileName:fileName||mediaName(fileType,buffer)}
   })
 }
 
@@ -84,8 +84,11 @@ async function upload(f,targetId,base,auth,post,enabled,uploadLarge){
   const bytes=f.load?await f.load():f.bytes
   if(!enabled())throw Error('cancelled')
   if(bytes.length>getMaxUploadSize(f.type))throw Error('oversize')
-  if(bytes.length>=LARGE_FILE_THRESHOLD)return uploadLarge(targetId,f.type,bytes)
+  const fileName=f.type===MediaFileType.FILE?f.fileName:undefined
+  if(f.type===MediaFileType.FILE && !fileName)throw Error('missing filename')
+  if(bytes.length>=LARGE_FILE_THRESHOLD)return uploadLarge(targetId,f.type,bytes,fileName)
   return post(base+'/files',{
+    ...(fileName?{file_name:fileName}:{}),
     file_type:f.type,file_data:bytes.toString('base64'),srv_send_msg:false
   },await auth())
 }
@@ -128,9 +131,9 @@ export async function deliver(msg,text,files,auth,post=request,ack=()=>{},enable
       if(!file_info)throw Error('upload')
       await send({content:' ',msg_type:7,media:{file_info}})
       sent++
-    }catch(err){failures.push((f.type===2?'视频':'图片')+'发送失败 · '+safe(err))}
+    }catch(err){failures.push((f.type===MediaFileType.FILE?'Markdown 文件':f.type===2?'视频':'图片')+'发送失败 · '+safe(err))}
   }
-  if(failures.length && seq<5)await send({msg_type:0,content:failures.join('\n')+'\n可用 /media 重试。'})
+  if(failures.length && seq<5)await send({msg_type:0,content:failures.join('\n')+'\n可用 '+(files.some(f=>f.type===MediaFileType.FILE)?'/md':'/media')+' 重试。'})
   return {sent,error:failures.join(' ')}
 }
 export async function gateway(credentials,view,onMessage,ready) {

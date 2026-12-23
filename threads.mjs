@@ -2,6 +2,7 @@ import {query} from './codex.mjs'
 import {basename,normalize} from 'node:path'
 import {statSync} from 'node:fs'
 import {bundle} from './media.mjs'
+import {turnDocument} from './markdown.mjs'
 import {plainText,prepare} from './format.mjs'
 import {resumeCommand,resumePicker} from './resume.mjs'
 
@@ -20,7 +21,8 @@ function metadata(t) {
   const cwd=normalize(t.cwd.replace(/^\\\\\?\\/,''))
   if(!/^[A-Za-z]:[\\/]/.test(cwd))return
   try {if(!statSync(cwd).isDirectory())return}catch{return}
-  return {id:t.id,cwd,title:clean(t.name||t.preview,35,true)||'未命名会话',updated:t.updatedAt}
+  const name=clean(t.name,35,true)
+  return {id:t.id,cwd,originator:t.originator,title:name||clean(t.preview,35,true)||'未命名会话',titleFromPreview:!name,updated:t.updatedAt}
 }
 export function listProjects(){
   return query(async rpc=>{
@@ -40,16 +42,17 @@ export function listProjects(){
     return [...projects.values()]
   })
 }
-async function checked(rpc,id,cwd) {
+async function checked(rpc,id,cwd,forResume=false) {
   const r=await rpc('thread/list',{...filters,includedThreadIds:[id]})
-  const entry=metadata(r.data.find(t=>t.id===id))
+  const raw=r.data.find(t=>t.id===id)
+  const entry=metadata(raw)
   if(!entry || entry.cwd.toLowerCase()!==cwd.toLowerCase()) throw Error('unavailable')
-  return entry
+  return forResume ? raw : entry
 }
 export async function checkThread(rpc,id,cwd) {
-  await checked(rpc,id,cwd)
+  const thread=await checked(rpc,id,cwd,true)
   const t=await rpc('thread/turns/list',{threadId:id,limit:1,sortDirection:'desc',itemsView:'notLoaded'})
-  if(t.data[0]?.status==='inProgress') throw Error('busy')
+  return {thread,latest:t.data[0]}
 }
 export function readRecent(threadId,cwd,limit=4) {
   return query(async rpc=>{
@@ -97,16 +100,41 @@ export function byId(id){
     return {thread,turns:turns.data}
   })
 }
+const graphemes=new Intl.Segmenter('zh',{granularity:'grapheme'})
+function shortLabel(text,max){
+  const label=clean(text,null,true).replace(/[【】｜]/g,' ').replace(/\s+/g,' ').trim()
+  const parts=Array.from(graphemes.segment(label),x=>x.segment)
+  return parts.length>max?parts.slice(0,max-1).join('')+'…':label
+}
+function source(thread){
+  const workspace=basename(thread.cwd)
+  // The desktop preview often contains the entire first prompt, not a title.
+  const title=thread.titleFromPreview || thread.title==='未命名会话' || thread.title===workspace?'':thread.title
+  const project=shortLabel(workspace,title?12:22)
+  const name=shortLabel(title,Math.max(10,22-project.length))
+  return '【'+[project,name].filter(Boolean).join('｜')+'】'
+}
+function finalReply(turn){
+  return turn.items.findLast(i=>i.type==='agentMessage' && i.phase!=='commentary')?.text
+}
+// Notifications contain only the final answer. Keep every item for media lookup.
+export function pushPacket(thread,turn){
+  const answer=clean(finalReply(turn)).replace(/^(?:[ \t]*\n)+/,'')
+  const doc=turnDocument(turn,thread.originator==='qq_bridge'?undefined:thread.cwd,false,answer)
+  if(doc)return {text:[source(thread),doc.text].filter(Boolean).join('\n\n'),files:doc.files}
+  const media=bundle(turn.items,thread.cwd,thread.id)
+  if(!answer && !media.files.length && !media.note)return
+  return {text:[source(thread),answer,media.note].filter(Boolean).join('\n\n'),files:media.files}
+}
 export function digest(thread,turns,heading,filter=0,page=1,onlyMedia=false) {
-  const lines=[heading+' · '+basename(thread.cwd)+'\n'+thread.title]
+  const lines=[heading+' '+source(thread)]
   if(!onlyMedia){
     for(const turn of turns.slice(0,3).reverse()){
       const user=turn.items.find(i=>i.type==='userMessage')
-      const answer=turn.items.findLast(i=>i.type==='agentMessage' && i.phase!=='commentary')
       const q=clean(user?.content.filter(x=>x.type==='text').map(x=>x.text).join('\n'),turns.length===1?250:90)
-      const a=clean(answer?.text,turns.length===1?null:145)
-      if(q)lines.push('**你**\n\n'+q)
-      if(a)lines.push('**Codex**\n\n'+a)
+      const a=clean(finalReply(turn),turns.length===1?null:145)
+      if(q)lines.push('**你**\n'+q)
+      if(a)lines.push('**Codex**\n'+a)
       else if(turn.status==='inProgress')lines.push('正在处理，请稍后同步。')
     }
     if(!turns.length)lines.push('暂无对话。')

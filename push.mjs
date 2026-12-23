@@ -1,4 +1,4 @@
-import {changes,byId,digest} from './threads.mjs'
+import {changes,byId,digest,pushPacket} from './threads.mjs'
 import {basename} from 'node:path'
 import {limits} from './media.mjs'
 
@@ -14,6 +14,26 @@ export function pusher(state,view,commit,idle,services={}){
   let epoch=0, running=false, retryAt=0
   const done=new Set(state.delivered||[])
   const refs=new Map(state.references||[])
+  const documents=new Map(state.documentRefs||[])
+  function indexDocument(response,id,turnId){
+    if(!id||!turnId)return
+    for(const key of [response?.ext_info?.ref_idx,response?.id,response?.msg_id]){
+      if(key)documents.set(String(key),{id,turnId})
+    }
+    while(documents.size>4000)documents.delete(documents.keys().next().value)
+  }
+  async function direct(reply,msg,text,files,result){
+    if(!result.turnId)return reply(msg,text,files)
+    let changed=false
+    try{
+      return await reply(msg,text,files,r=>{
+        indexDocument(r,result.threadId,result.turnId)
+        changed=true
+      })
+    }finally{
+      if(changed)commit({documentRefs:[...documents],delivered:[...done]})
+    }
+  }
   view.pushAll=!!state.pushSince
   view.mediaLimits=limits
   view.pushError=''
@@ -28,7 +48,7 @@ export function pusher(state,view,commit,idle,services={}){
       '原会话队列 · '+(view.queueStatus||(view.desktopQueue?'已开启，沿用桌面权限':'关闭')),
       '单个附件上限 · '+limits,
       view.lastTextFormat?'上次文字发送格式 · '+view.lastTextFormat:'',
-      view.pushAll?'文字、图片、视频 · 引用推送可接管':'开启请发 /push all confirm',
+      view.pushAll?'文字、图片、视频、MD 文档 · 引用推送可接管':'开启请发 /push all confirm',
       view.lastScan?'最近检查 '+view.lastScan:'',
       state.lastPush?'最近推送 '+state.lastPush:'',
       view.pushError].filter(Boolean).join('\n')
@@ -77,9 +97,11 @@ export function pusher(state,view,commit,idle,services={}){
       for(const {thread,turn} of rows.sort((a,b)=>a.turn.completedAt-b.turn.completedAt)){
         if(!enabled()||!idle())return
         if(done.has(turn.id)||turn.completedAt<state.pushSince||turn.status!=='completed')continue
-        const packet=digest(thread,[turn],'新回复')
+        const packet=pushPacket(thread,turn)
+        if(!packet){remember(turn.id);continue}
         let indexed=0
         const ack=r=>{
+          indexDocument(r,thread.id,turn.id)
           for(const key of [r?.ext_info?.ref_idx,r?.id,r?.msg_id]){
             if(!key)continue
             refs.set(String(key),thread.id)
@@ -91,16 +113,18 @@ export function pusher(state,view,commit,idle,services={}){
         if(!enabled())return
         remember(turn.id)
         view.pushError=result?.error||(!indexed?'QQ 未返回引用索引，可用 /workspace 接管。':'')
-        commit({references:[...refs],delivered:[...done],lastPush:new Date().toLocaleString('zh-CN',{hour12:false})})
+        commit({references:[...refs],documentRefs:[...documents],delivered:[...done],lastPush:new Date().toLocaleString('zh-CN',{hour12:false})})
       }
       // Keep a small overlap for late persistence; occasionally checkpoint idle periods.
       if(enabled() && until-state.pushSince>120)commit({pushSince:until-45,delivered:[...done]})
     }catch(err){
       if(!enabled())return
       const code=/^HTTP \d+( \/ QQ \d+)?$/.test(err.message)?' · '+err.message:''
-      view.pushError='自动推送失败'+code+'，稍后重试。可用 /sync 查看当前会话。'
+      view.pushError=err.code==='ENOENT'||err.message==='codexUnavailable'
+        ? '未找到 Codex 程序或工作目录，稍后将重新检测。'
+        : '自动推送失败'+code+'，稍后重试。可用 /sync 查看当前会话。'
       retryAt=Date.now()+60000
     }finally{running=false}
   }
-  return {control,select,poll,remember}
+  return {control,select,poll,remember,direct,lookup:key=>documents.get(String(key))}
 }

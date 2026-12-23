@@ -1,4 +1,5 @@
-import {isAbsolute,join,relative,resolve,sep,extname} from 'node:path'
+import {isAbsolute,join,relative,resolve,sep,extname,basename} from 'node:path'
+import {isUtf8} from 'node:buffer'
 import {realpathSync,statSync,readFileSync,openSync,readSync,closeSync} from 'node:fs'
 import {readFile} from 'node:fs/promises'
 import {homedir} from 'node:os'
@@ -9,7 +10,7 @@ import {getMaxUploadSize,LARGE_FILE_THRESHOLD,MediaFileType} from '@tencent-conn
 
 const imageMax=getMaxUploadSize(MediaFileType.IMAGE)
 const videoMax=getMaxUploadSize(MediaFileType.VIDEO)
-export const limits='图片 '+imageMax/1048576+' MB，视频 '+videoMax/1048576+' MB'
+export const limits='图片 '+imageMax/1048576+' MB，视频 '+videoMax/1048576+' MB，MD '+getMaxUploadSize(MediaFileType.FILE)/1048576+' MB'
 function inside(root,path){
   const sub=relative(root,path)
   return !!sub && !isAbsolute(sub) && sub!=='..' && !sub.startsWith('..'+sep)
@@ -22,7 +23,7 @@ function format(bytes){
      bytes.toString('ascii',0,4)==='GIF8' ||
      bytes.toString('ascii',8,12)==='WEBP') return 1
 }
-function localFile(raw,roots){
+function localFile(raw,roots,markdown=false){
   let p=raw
   if(/^file:\/\/\//i.test(p)) p=fileURLToPath(p)
   else if(p.startsWith('/')) p=p.replace(/^\/([a-z]:[\\/])/i,'$1')
@@ -31,10 +32,19 @@ function localFile(raw,roots){
   if(!roots.some(root=>inside(root,path)))return
   const actual=realpathSync.native(path)
   if(!roots.some(root=>inside(root,actual)))return
-  if(!/^\.(mp4|png|jpe?g|webp|gif)$/i.test(extname(actual)))return
+  if(markdown){
+    if(extname(actual).toLowerCase()!=='.md' || extname(path).toLowerCase()!=='.md')return
+    if(relative(roots[0],actual).split(sep).some(s=>s.startsWith('.')))return
+  }else if(!/^\.(mp4|png|jpe?g|webp|gif)$/i.test(extname(actual)))return
   const stat=statSync(actual)
-  const type=extname(actual).toLowerCase()==='.mp4'?MediaFileType.VIDEO:MediaFileType.IMAGE
+  const type=markdown?MediaFileType.FILE:extname(actual).toLowerCase()==='.mp4'?MediaFileType.VIDEO:MediaFileType.IMAGE
   if(!stat.isFile() || stat.size>getMaxUploadSize(type))return
+  if(markdown){
+    if(!stat.size || stat.nlink!==1)return
+    const bytes=readFileSync(actual)
+    if(bytes.length!==stat.size || bytes.includes(0) || !isUtf8(bytes))return
+    return {type,bytes,fileName:basename(actual)}
+  }
   // Inspect just the signature until the attachment is selected for sending.
   if(stat.size>=LARGE_FILE_THRESHOLD){
     const header=Buffer.alloc(12)
@@ -52,6 +62,11 @@ function localFile(raw,roots){
   }
   const bytes=readFileSync(actual)
   if(format(bytes)===type)return {bytes,type}
+}
+// Only the explicit document delivery route may read a Markdown file.
+export function markdownFile(raw,cwd){
+  if(!cwd)return
+  try{return localFile(decodeURIComponent(raw),[realpathSync.native(cwd)],true)}catch{return}
 }
 function* references(item){
   if(item.type==='imageGeneration'){
